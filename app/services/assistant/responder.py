@@ -28,6 +28,11 @@ from app.services.summary.vi_text import normalize_text
 
 logger = logging.getLogger(__name__)
 PROMPT = Path(__file__).parents[2] / "prompts" / "assistant-responder.v6.md"
+# Plain social replies (greeting, thanks, ack, goodbye) need no facts or calendar: ~460 tokens.
+SOCIAL_PROMPT = Path(__file__).parents[2] / "prompts" / "assistant-social.v1.md"
+SOCIAL_MOVES = {"greeting", "greeting_intro", "greeting_repeat", "thanks", "ack", "goodbye"}
+SOCIAL_HISTORY_MESSAGES = 2
+SOCIAL_HISTORY_CHARS = 200
 # The last messages, so "tại sao…" and small talk read the conversation (v3, 17/11).
 HISTORY_MESSAGES = 4
 TITLE_CHARS = 80  # titles are user-written: keep them short in the prompt
@@ -118,7 +123,7 @@ async def respond(
         {"role": turn.role, "text": mask_pii(turn.text)[:300]}
         for turn in request.history[-HISTORY_MESSAGES:]
     ]
-    payload = {
+    payload: dict = {
         "question": question,
         "facts": facts,
         "calendar": responder_calendar(calendar),
@@ -126,8 +131,23 @@ async def respond(
         "editApplied": answer.edit_applied,
         "history": history,
     }
+    prompt = PROMPT
+    if len(facts) == 1 and not answer.cards and facts[0].get("type") == "social":
+        if (move := facts[0].get("move")) in SOCIAL_MOVES:
+            prompt = SOCIAL_PROMPT
+            payload = {
+                "question": question,
+                "move": move,
+                "place": facts[0].get("place"),
+                "history": [
+                    {"role": t.role, "text": mask_pii(t.text)[:SOCIAL_HISTORY_CHARS]}
+                    for t in request.history[-SOCIAL_HISTORY_MESSAGES:]
+                ],
+            }
+            if "timesGreeted" in facts[0]:
+                payload["timesGreeted"] = facts[0]["timesGreeted"]
     result = await get_role_llm("responder").agenerate(
-        PROMPT.read_text(encoding="utf-8"),
+        prompt.read_text(encoding="utf-8"),
         json.dumps(payload, ensure_ascii=False),
         strict_json_schema(ResponderOutput),
     )

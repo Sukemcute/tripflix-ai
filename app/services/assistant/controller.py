@@ -185,6 +185,10 @@ SUGGEST_CUE = r"\b(di dau|dau cho|cho nao|o dau|goi y|nen di)\b"
 # No place yet but a wish to go out ("tôi vừa thất nghiệp, buồn quá, muốn đi chơi"): consult.
 CONSULT_CUE = rf"{TRAVEL_CUE}|{SUGGEST_CUE}|\bxa stress\b"
 THANKS_ONLY = r"(cam on|camon|thanks|thank you|thank|tks|thanks ban)( (nha|nhe|ban|tripi|nhieu|a))*"
+GOODBYE_ONLY = (
+    r"(?:(?:thoi|ok) )?(?:bye bye|bye|bai|goodbye|good bye|tam biet|hen gap lai|see you)"
+    r"(?: (?:nha|nhe|ban|tripi|a))*"
+)
 # A short "why" right after a reply is about that reply.
 WHY_CUE = r"^(tai sao|sao (vay|the|lai|khong|ko)|vi sao|why|la sao)\b"
 # A reply to Tripi's question is short: "Vũng tàu", "3 ngày 2 đêm", "từ sài gòn".
@@ -772,6 +776,8 @@ def rules_intent(message: str) -> str | None:
         return "greeting"
     if re.fullmatch(THANKS_ONLY, text):
         return "thanks"
+    if re.fullmatch(GOODBYE_ONLY, text):
+        return "goodbye"
     if re.fullmatch(ACK_ONLY, text):  # CLOSING_ONLY included: apply_guards picks confirm_booking
         return "ack"
     return "ask_date" if date_question_ref(text) is not None else None
@@ -812,6 +818,8 @@ def apply_guards(
         return out.model_copy(update={"intent": "greeting"})
     if re.fullmatch(THANKS_ONLY, text):  # "cam on nha" after a checklist was ack/packing (v7)
         return out.model_copy(update={"intent": "thanks"})
+    if re.fullmatch(GOODBYE_ONLY, text):
+        return out.model_copy(update={"intent": "goodbye"})
     if re.fullmatch(CLOSING_ONLY, text):
         return out.model_copy(update={"intent": "confirm_booking" if has_booking else "ack"})
     if re.fullmatch(ACK_ONLY, text):

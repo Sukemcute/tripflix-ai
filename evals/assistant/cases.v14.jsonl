@@ -1,0 +1,5 @@
+{"id": "goodbye-01", "message": "bye nhé", "inReel": false, "history": [], "expect": {"intent": "goodbye", "controller": {"intent": "goodbye"}, "kind": "answer", "card": null, "neverCalls": ["/api/"]}, "tags": ["chao"]}
+{"id": "goodbye-02", "message": "tạm biệt Tripi", "inReel": false, "history": [], "expect": {"intent": "goodbye", "controller": {"intent": "goodbye"}, "kind": "answer", "card": null, "neverCalls": ["/api/"]}, "tags": ["chao"]}
+{"id": "goodbye-03", "message": "hẹn gặp lại nha", "inReel": false, "history": [], "expect": {"intent": "goodbye", "controller": {"intent": "goodbye"}, "kind": "answer", "card": null, "neverCalls": ["/api/"]}, "tags": ["chao"]}
+{"id": "goodbye-04", "message": "thôi bye bye", "inReel": false, "history": [], "expect": {"intent": "goodbye", "controller": {"intent": "goodbye"}, "kind": "answer", "card": null, "neverCalls": ["/api/"]}, "tags": ["chao"]}
+{"id": "goodbye-05", "message": "see you", "inReel": false, "history": [], "expect": {"intent": "goodbye", "controller": {"intent": "goodbye"}, "kind": "answer", "card": null, "neverCalls": ["/api/"]}, "tags": ["chao"]}

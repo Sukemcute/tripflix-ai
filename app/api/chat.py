@@ -49,8 +49,6 @@ router = APIRouter()
 bearer = HTTPBearer(auto_error=False)
 RESPONDER_SECONDS = 4.0
 RESPONDER_MIN_SECONDS = 3.0  # less time left than this: keep the fixed text
-# Social moves decided by code are answered from the pool: a rewrite costs ~5k tokens for nothing.
-RULES_SOCIAL_MOVES = {"greeting", "greeting_intro", "thanks", "ack"}
 
 
 @cache
@@ -287,10 +285,6 @@ async def run_turn(
                 and not any(
                     fact.get("type") in {consultant.CONSULT_FACT, DATE_FACT}
                     for fact in answer.facts
-                )
-                and not (
-                    llm_status == "rules"
-                    and any(fact.get("move") in RULES_SOCIAL_MOVES for fact in answer.facts)
                 )
                 and answer.kind in {"answer", "no_result", "clarify"}
                 and (
