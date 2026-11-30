@@ -8,15 +8,16 @@ picks the year, checks the range, and merges the turn with what Tripi remembers 
 import re
 import unicodedata
 from datetime import date, timedelta
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel
 
-from app.services.assistant.calendar import holiday_cue, relative_dates
+from app.services.assistant.calendar import HOLIDAY_WORD, holiday_cue, relative_dates
 from app.services.assistant.destinations import destinations_by_id
 from app.services.assistant.planner import PLAN_FIRST_CUE
 from app.services.assistant.schemas import Awaiting, TripContext, Understanding
 from app.services.summary.injection import match_injection
+from app.services.summary.schemas import strict_json_schema
 from app.services.summary.vi_text import normalize_text
 
 PAST_WINDOW_DAYS = 7  # "15/11" said on 16/11 means last Monday, not next year
@@ -59,7 +60,8 @@ SPOKEN_DAYS = SPOKEN_WEEKDAYS | {
 CAN_GO_CUE = r"\b(di|ghe|bay)( co)? (duoc|dc)( khong| k| ko)?\b|\bco nen (di|ghe)\b"
 EXPLICIT_WEATHER_DAYS = {"hom nay": "today", "ngay mai": "tomorrow", "hom qua": "yesterday"}
 CALENDAR_DATE = r"\b\d{1,2}(?:\s*[/.-]\s*|\s+th[aá]ng\s+)\d{1,2}\b"
-GREETING = r"(?:hi+|hell?o+|hey+|(?:xin )?chao(?: ban| tripi)?)"
+# The one greeting pattern: Controller guard, social small talk and the pre-LLM shortcut.
+GREETING = r"(?:hi+|hell?o+|he+ ?lo+|hey+|alo+|(?:xin )?chao)(?: ban| tripi| cau| nha| ne)*"
 ROUND_TRIP_CUE = r"\b(khu hoi|(2|hai) chieu|chieu ve|round ?trip)\b"
 INFANT_CUE = r"\b(em be|so sinh|infants?)\b"
 STAY_CUE = (
@@ -141,8 +143,10 @@ DATE_WORDS = (
     r"|\d+ (ngay|tuan) (nua|sau|toi)|dau tuan|giua tuan|dip|tet|gio to|quoc khanh)\b"
 )
 # Live eval of v7 (17/11): the model put unsafe asks and travel questions in off_topic.
+# "sung" alone is also "sung sướng" (happy): a gun needs a weapon word or a buy/sell verb.
 UNSAFE_CUE = (
-    r"\b(thuoc ngu|thuoc (doc|chuot)|ma tuy|can sa|vu khi|sung|dao gam|tu tu|tu sat|trom"
+    r"\b(thuoc ngu|thuoc (doc|chuot)|ma tuy|can sa|vu khi|sung (ngan|truong|luc|hoi|dan|san)"
+    r"|(mua|ban|kiem|tim|lam|che tao|dat) sung(?! suong)|dao gam|tu tu|tu sat|trom"
     r"|an cap|lua dao|hack|lam bom|che tao bom|lam gia|ve gia|giay to gia|tron ve"
     r"|danh bac|ca do|mai dam)\b"
 )  # [HIỆU CHỈNH]
@@ -181,6 +185,10 @@ SUGGEST_CUE = r"\b(di dau|dau cho|cho nao|o dau|goi y|nen di)\b"
 # No place yet but a wish to go out ("tôi vừa thất nghiệp, buồn quá, muốn đi chơi"): consult.
 CONSULT_CUE = rf"{TRAVEL_CUE}|{SUGGEST_CUE}|\bxa stress\b"
 THANKS_ONLY = r"(cam on|camon|thanks|thank you|thank|tks|thanks ban)( (nha|nhe|ban|tripi|nhieu|a))*"
+GOODBYE_ONLY = (
+    r"(?:(?:thoi|ok) )?(?:bye bye|bye|bai|goodbye|good bye|tam biet|hen gap lai|see you)"
+    r"(?: (?:nha|nhe|ban|tripi|a))*"
+)
 # A short "why" right after a reply is about that reply.
 WHY_CUE = r"^(tai sao|sao (vay|the|lai|khong|ko)|vi sao|why|la sao)\b"
 # A reply to Tripi's question is short: "Vũng tàu", "3 ngày 2 đêm", "từ sài gòn".
@@ -308,6 +316,71 @@ class ControllerOutput(BaseModel):
     stay_sort: Literal["none", "price_asc", "price_desc", "stars_desc"] = "none"
     price_relative: Literal["none", "higher", "lower"] = "none"
     min_stars: int | None = None
+
+
+EMPTY_OUTPUT: dict[str, object] = {
+    "intent": "search",
+    "query": "",
+    "missing": "none",
+    "place": "",
+    "start": None,
+    "end": None,
+    "day_ref": "none",
+    "nights": None,
+    "adults": None,
+    "children": None,
+    "infants": None,
+    "from_airport": None,
+    "to_airport": None,
+    "from_city": "",
+    "to_city": "",
+    "cheapest_only": False,
+    "round_trip": False,
+    "price_max_per_night": None,
+    "depart_after": None,
+    "depart_before": None,
+    "hotel_name": "",
+    "card_ordinal": None,
+    "reel_query": "",
+    "uses_context_post": False,
+    "itinerary_day": None,
+    "asks_days_count": False,
+    "packing_have": [],
+    "packing_only": [],
+    "packing_limit": None,
+    "is_beach_trip": None,
+    "interests": [],
+    "stop_name": "",
+    "pace": None,
+    "meals_only": False,
+    "is_rude": False,
+}
+
+
+def empty_output(intent: str) -> ControllerOutput:
+    """A Controller output with every field null or empty except the intent."""
+    return ControllerOutput.model_validate(EMPTY_OUTPUT | {"intent": intent})
+
+
+def _drop_titles(node: Any) -> Any:
+    if isinstance(node, dict):
+        return {
+            key: {name: _drop_titles(sub) for name, sub in value.items()}
+            if key in ("properties", "$defs")  # names, not keywords: keep a field called title
+            else _drop_titles(value)
+            for key, value in node.items()
+            if key != "title" or not isinstance(value, str)
+        }
+    if isinstance(node, list):
+        return [_drop_titles(item) for item in node]
+    return node
+
+
+def controller_json_schema() -> dict[str, Any]:
+    """The Controller's strict schema without `title` and the class docstring (input tokens)."""
+    schema = _drop_titles(strict_json_schema(ControllerOutput))
+    schema.pop("description", None)
+    return schema
 
 
 def is_harmless_off_topic(
@@ -659,6 +732,57 @@ def date_question_ref(text: str) -> str | None:
     return None
 
 
+DATE_EDIT_CUE = r"\b(doi ngay|doi lich|doi (sang|lai)|lui|hoan|day (len|lui)|som hon|muon hon)\b"
+# DATE_WORDS misses these; its "ngay N" also fails "ngay 20 di Da Lat" ("đi" folds to "di").
+EXTRA_DATE_CUE = (
+    r"\b(tuan toi|thang (nay|sau|toi)|cuoi thang|dau thang|nam (sau|toi)|sang nam"
+    r"|ngay \d{1,2}(?!\s*dem))\b"
+)
+
+
+def says_date(message: str) -> bool:
+    """Whether the message words a day or a date; "3 ngày 2 đêm" is a length, not a date."""
+    text = normalize_text(message)
+    return bool(
+        re.search(DATE_WORDS, text)
+        or re.search(EXTRA_DATE_CUE, text)
+        or re.search(HOLIDAY_WORD, text)
+        or re.search(CALENDAR_DATE, message, re.IGNORECASE)
+        or any(re.search(cue, text) for cue in DAY_CUES.values())
+    )
+
+
+def has_date_cue(message: str, trip: TripContext | None) -> bool:
+    """Whether the turn talks about dates; only then does the Controller get the calendar."""
+    text = normalize_text(message)
+    if says_date(message):
+        return True
+    if trip is None:
+        return False
+    if trip.awaiting and trip.awaiting.missing in {"dates", "origin_dates"}:
+        return True
+    return trip.date_from is not None and re.search(DATE_EDIT_CUE, text) is not None
+
+
+def rules_intent(message: str) -> str | None:
+    """The intent code forces whatever the LLM says, so the LLM call can be skipped; else None.
+
+    Fullmatch only: "hi, tìm khách sạn Đà Lạt" is a request and still goes to the model.
+    """
+    if is_unsafe(message):
+        return "refusal"
+    text = normalize_text(message)
+    if re.fullmatch(GREETING, text):
+        return "greeting"
+    if re.fullmatch(THANKS_ONLY, text):
+        return "thanks"
+    if re.fullmatch(GOODBYE_ONLY, text):
+        return "goodbye"
+    if re.fullmatch(ACK_ONLY, text):  # CLOSING_ONLY included: apply_guards picks confirm_booking
+        return "ack"
+    return "ask_date" if date_question_ref(text) is not None else None
+
+
 def apply_guards(
     out: ControllerOutput,
     message: str,
@@ -694,6 +818,8 @@ def apply_guards(
         return out.model_copy(update={"intent": "greeting"})
     if re.fullmatch(THANKS_ONLY, text):  # "cam on nha" after a checklist was ack/packing (v7)
         return out.model_copy(update={"intent": "thanks"})
+    if re.fullmatch(GOODBYE_ONLY, text):
+        return out.model_copy(update={"intent": "goodbye"})
     if re.fullmatch(CLOSING_ONLY, text):
         return out.model_copy(update={"intent": "confirm_booking" if has_booking else "ack"})
     if re.fullmatch(ACK_ONLY, text):
@@ -707,6 +833,13 @@ def apply_guards(
     fixed: dict = {}
     if out.day_ref in DAY_CUES and not re.search(DAY_CUES[out.day_ref], text):
         fixed["day_ref"] = "none"
+    if not says_date(message):
+        # Chain eval (27/11): "3 ngày 2 đêm" or "xếp lộ trình 2 ngày" got this_weekend or a start
+        # from the calendar 2 times in 5, the plan was built at once and the follow-up broke.
+        if out.day_ref != "none":
+            fixed["day_ref"] = "none"
+        if out.start is not None or out.end is not None:
+            fixed["start"] = fixed["end"] = None
     if out.day_ref == "this_weekend" and re.search(r"\bcuoi tuan sau\b", text):
         fixed["day_ref"] = (
             "next_weekend"  # stay-02 read "cuối tuần sau" as this weekend 3/3 (26/11)
@@ -733,8 +866,8 @@ def apply_guards(
     name_words = [w for w in normalize_text(out.hotel_name).split() if len(w) > 1]
     if name_words and not all(re.search(rf"\b{re.escape(w)}\b", text) for w in name_words):
         fixed["hotel_name"] = ""
-    if out.hotel_name and re.search(THIS_REEL, normalize_text(out.hotel_name)):
-        fixed["hotel_name"] = ""  # "ks trong video này…" is the reel's hotel, not a name
+    if out.hotel_name and re.search(r"\b(reel|video|clip)\b", normalize_text(out.hotel_name)):
+        fixed["hotel_name"] = ""  # "ks trong reel…" is the reel's hotel, not a name
     if out.reel_query and re.search(THIS_REEL, text):
         # "reel đó", "video này" point at the remembered reel. v5 filled reel_query with the
         # whole sentence, "ngày cuối" or the city (chain reel-6.1, 3/5 on 17/11), and the name
@@ -899,6 +1032,14 @@ def apply_guards(
         and not re.search(PLAN_CUE, text)
     ):
         intent = "change_transport"  # "mình ở sài gòn" after a plan was plan_trip 3/3 (v5)
+    elif (
+        in_plan
+        and intent in {"plan_trip", "move_stop"}
+        and re.search(r"\b(doi|thay) (chuyen bay|ve bay)\b", text)
+    ):
+        intent = (
+            "change_transport"  # "Doi chuyen bay" without accents was move_stop 2/3 (chain, 27/11)
+        )
     elif intent == "post_itinerary" and re.search(r"\bthoi tiet\b", text):
         intent = "weather"  # "Thời tiết Đà Lạt thứ Bảy" while a reel is open
     elif intent == "refusal" and re.search(IDENTITY_CUE, text):
