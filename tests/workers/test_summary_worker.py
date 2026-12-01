@@ -210,6 +210,41 @@ def test_comment_event_schedules_the_post_and_is_acked() -> None:
     assert POST in redis.zset and redis.acked == ["1-0"]
 
 
+def test_an_event_with_traceparent_and_unknown_envelope_fields_is_handled() -> None:
+    """TF124: core thêm traceparent (TF99); field lạ khác cũng không đẩy sự kiện vào dead-letter."""
+    redis = FakeRedis()
+    envelope = json.loads(_event()["event"]) | {
+        "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01",
+        "someFutureField": 1,
+    }
+
+    _worker(redis, FakeCoreApi()).handle_entry("1-0", {"event": json.dumps(envelope)}, 1)
+
+    assert redis.dead == [] and redis.acked == ["1-0"] and list(redis.zset) == [POST]
+
+
+def test_dead_letter_reason_names_the_envelope_field_and_the_problem() -> None:
+    redis = FakeRedis()
+    envelope = json.loads(_event()["event"])
+    del envelope["producer"]
+
+    _worker(redis, FakeCoreApi()).handle_entry("1-0", {"event": json.dumps(envelope)}, 1)
+
+    assert (
+        redis.dead[0]["reason"] == "Không đọc được envelope sự kiện. producer: thiếu field bắt buộc"
+    )
+
+
+def test_dead_letter_reason_names_the_event_type_and_payload_field() -> None:
+    redis = FakeRedis()
+
+    _worker(redis, FakeCoreApi()).handle_entry("1-0", _event(postId=None), 1)
+
+    assert redis.dead[0]["reason"].startswith(
+        "Không đọc được payload content.comment.created sự kiện. postId:"
+    )
+
+
 def test_unreadable_or_redelivered_events_go_to_dead_letter() -> None:
     redis = FakeRedis()
     worker = _worker(redis, FakeCoreApi())
