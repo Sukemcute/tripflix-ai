@@ -209,6 +209,37 @@ def test_an_unreadable_event_goes_to_dead_letter_and_is_acked() -> None:
     assert redis.dead[0]["group"] == "ai-labels" and redis.acked == ["9-0"]
 
 
+def test_an_event_with_traceparent_is_labelled_not_dead_lettered() -> None:
+    """TF124: core thêm traceparent vào envelope (TF99)."""
+    redis = FakeRedis()
+    cid, fields = _event("created", "c1", "Quán này ngon lắm")
+    envelope = json.loads(fields["event"]) | {
+        "traceparent": "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01"
+    }
+
+    LabelWorker(redis, RedisLabelStore(redis), StubClassifier()).handle_batch(
+        [(cid, {"event": json.dumps(envelope)})]
+    )
+
+    assert redis.dead == [] and redis.acked == [cid]
+
+
+def test_a_comment_event_missing_its_payload_field_goes_to_dead_letter_with_the_reason() -> None:
+    redis = FakeRedis()
+    cid, fields = _event("created", "c1", "x")
+    envelope = json.loads(fields["event"])
+    del envelope["payload"]["postId"]
+
+    LabelWorker(redis, RedisLabelStore(redis), StubClassifier()).handle_batch(
+        [(cid, {"event": json.dumps(envelope)})]
+    )
+
+    assert redis.dead[0]["reason"] == (
+        "Không đọc được payload content.comment.created sự kiện. postId: thiếu field bắt buộc"
+    )
+    assert redis.acked == [cid]
+
+
 def test_post_and_reaction_events_on_the_shared_stream_are_acked_not_dead_lettered() -> None:
     redis = FakeRedis()
     post_event = {

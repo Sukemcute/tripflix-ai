@@ -52,6 +52,7 @@ from app.workers.summary_worker import (
     STREAM,
     _Envelope,  # pyright: ignore[reportPrivateUsage]
     build_classifier,
+    describe_unreadable,
 )
 
 logger = logging.getLogger(__name__)
@@ -96,24 +97,17 @@ class LabelWorker:
             raw = fields.get("event", "")
             try:
                 event = _Envelope.model_validate_json(raw)
-                # Stream chung có cả sự kiện bài viết, reaction: không phải việc của worker này,
-                # bỏ qua (ack ở cuối) thay vì coi là hỏng và đổ vào dead-letter.
-                if event.type not in WRITE_EVENTS and event.type not in GONE_EVENTS:
-                    continue
+            except ValidationError as e:
+                self._dead_letter(message_id, raw, describe_unreadable(e))
+                continue
+            # Stream chung có cả sự kiện bài viết, reaction: không phải việc của worker này,
+            # bỏ qua (ack ở cuối) thay vì coi là hỏng và đổ vào dead-letter.
+            if event.type not in WRITE_EVENTS and event.type not in GONE_EVENTS:
+                continue
+            try:
                 payload = _Payload.model_validate(event.payload)
             except ValidationError as e:
-                self.redis.xadd(
-                    DEAD_LETTER_STREAM,
-                    {
-                        "event": raw,
-                        "stream": STREAM,
-                        "group": GROUP,
-                        "messageId": message_id,
-                        "reason": f"unreadable event: {e.error_count()} errors",
-                    },
-                    maxlen=DEAD_LETTER_MAXLEN,
-                    approximate=True,
-                )
+                self._dead_letter(message_id, raw, describe_unreadable(e, f"payload {event.type}"))
                 continue
             if event.type in GONE_EVENTS or event.type == "content.comment.updated":
                 self.store.remove(payload.post_id, payload.comment_id)
@@ -133,6 +127,22 @@ class LabelWorker:
                 )
         for message_id, _ in entries:
             self.redis.xack(STREAM, GROUP, message_id)
+
+    def _dead_letter(self, message_id: str, raw: str, reason: str) -> None:
+        """Ack ở cuối handle_batch, cùng lượt với các sự kiện khác."""
+        logger.warning("event %s to dead-letter: %s", message_id, reason)
+        self.redis.xadd(
+            DEAD_LETTER_STREAM,
+            {
+                "event": raw,
+                "stream": STREAM,
+                "group": GROUP,
+                "messageId": message_id,
+                "reason": reason,
+            },
+            maxlen=DEAD_LETTER_MAXLEN,
+            approximate=True,
+        )
 
     def _needs_label(self, p: _Payload) -> bool:
         if p.parent_comment_id is not None or not p.body.strip():

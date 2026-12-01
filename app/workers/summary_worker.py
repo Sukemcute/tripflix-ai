@@ -172,15 +172,39 @@ def compute_next_due_ms(now_ms: int, first_event_ms: int, last_run_ms: int | Non
 
 
 class _Envelope(BaseModel):
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+    # ignore: worker chỉ đọc payload, core đã kiểm schema ở phía gửi; forbid làm worker
+    # vỡ mỗi lần core thêm field.
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="ignore")
     event_id: str
     type: str
     version: int
     occurred_at: str
     producer: str
     trace_id: str | None = None
+    # Core ghi traceparent W3C từ TF99 (contracts/events/event-envelope.v1.schema.json).
+    traceparent: str | None = None
     user_id: str | None = None
     payload: dict[str, Any]
+
+
+# Tên lỗi Pydantic -> lời giải thích người xem dashboard dead-letter đọc được.
+_ERROR_WORDS = {
+    "missing": "thiếu field bắt buộc",
+    "json_invalid": "không phải JSON hợp lệ",
+    "json_type": "không phải JSON hợp lệ",
+}
+
+
+def describe_unreadable(error: ValidationError, where: str = "envelope") -> str:
+    """Lý do dead-letter cho sự kiện không đọc được: field nào, sai thế nào. Tối đa 3 lỗi đầu."""
+    parts: list[str] = []
+    for item in error.errors()[:3]:
+        field = ".".join(str(part) for part in item["loc"]) or "(cả sự kiện)"
+        words = _ERROR_WORDS.get(item["type"], f"{item['msg']} ({item['type']})")
+        parts.append(f"{field}: {words}")
+    more = error.error_count() - len(parts)
+    tail = f"; và {more} lỗi khác" if more > 0 else ""
+    return f"Không đọc được {where} sự kiện. " + "; ".join(parts) + tail
 
 
 class _CommentPayload(BaseModel):
@@ -383,13 +407,17 @@ class SummaryWorker:
         raw = fields.get("event", "")
         try:
             event = _Envelope.model_validate_json(raw)
+        except ValidationError as e:
+            self._dead_letter(message_id, raw, describe_unreadable(e))
+            return
+        try:
             post_id = (
                 _CommentPayload.model_validate(event.payload).post_id
                 if event.type in COMMENT_EVENTS
                 else None
             )
         except ValidationError as e:
-            self._dead_letter(message_id, raw, f"unreadable event: {e.error_count()} errors")
+            self._dead_letter(message_id, raw, describe_unreadable(e, f"payload {event.type}"))
             return
         if delivery_count > MAX_DELIVERIES:
             self._dead_letter(message_id, raw, f"delivered more than {MAX_DELIVERIES} times")
